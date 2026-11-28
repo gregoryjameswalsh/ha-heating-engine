@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.6.0 — 2026-11-28
 
 - **Minutes calling for heat per room, `sensor.heating_<room>_demand_minutes`**: a running total, `total_increasing` in minutes, so Home Assistant keeps long-term statistics. Tado X over Matter reports neither valve opening nor running state (checked against a real Home Assistant's entity registry: no heating-demand or valve-position entity exists for these devices), so the basis is `inferred`: `heat` mode with the setpoint at least 0.3° above the **device's own reading**, which is what the valve decides from, even where the room has a `temp_sensor`. Counted by elapsed time between samples, credited to the state at the start of each interval, so event-driven evaluations add nothing extra; an interval over 2 minutes, an unavailable valve or a missing reading counts nothing. Counts in observe mode. Fed from the learning loop's samples (no second sampler) in the pure core (`heating_core/demand.py`) with tests. Totals and `since` are kept in the runtime state, saved at most every 10 minutes while counting and on shutdown. Attributes `basis`, `since`, `calling`. `features` gains `demand`.
 - **One rule for "calling for heat".** The learning record's `rooms_calling` now uses the same rule as the demand counter (it was setpoint above reading with no margin), so a room within 0.3° of its setpoint no longer counts as calling there either.
