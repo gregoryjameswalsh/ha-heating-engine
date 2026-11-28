@@ -5,6 +5,7 @@ Two documents under .storage:
 - heating_engine.config  the config document (plan section 7), with `rev`
 - heating_engine.state   runtime state: boosts, holds, manual overrides, the
                          learning record (closed warm-ups and cool-downs), the
+                         demand totals (minutes calling for heat), the
                          last calendar read, the log of changes the engine
                          did not make and the three activity logs (would-writes,
                          writes, requests). Never part of `rev`.
@@ -21,6 +22,7 @@ from homeassistant.helpers.storage import Store
 from .const import STORAGE_KEY_CONFIG, STORAGE_KEY_STATE, STORAGE_VERSION
 from .heating_core import CalendarEvent, Config, EngineState, Learning, RequestLog, logs_from_dict, logs_to_dict, state_from_dict, state_to_dict
 from .heating_core.apply import ChangeLog
+from .heating_core.demand import DemandCounter
 
 
 @dataclass
@@ -34,6 +36,7 @@ class StoredState:
     writes: list[dict[str, Any]] = field(default_factory=list)
     requests: RequestLog = field(default_factory=RequestLog)
     learning: Learning = field(default_factory=Learning)
+    demand: DemandCounter = field(default_factory=DemandCounter)
 
 
 def default_config(today: date) -> Config:
@@ -75,7 +78,8 @@ class StateStore:
         log = ChangeLog.from_list(raw.get("changes", []))
         would_write, writes, requests = logs_from_dict(raw)
         learning = Learning.from_dict(raw.get("learning"))
-        return StoredState(state=state, changes=log, calendars=calendars, would_write=would_write, writes=writes, requests=requests, learning=learning)
+        demand = DemandCounter.from_dict(raw.get("demand"))
+        return StoredState(state=state, changes=log, calendars=calendars, would_write=would_write, writes=writes, requests=requests, learning=learning, demand=demand)
 
     async def save(self, stored: StoredState) -> None:
         doc = state_to_dict(stored.state)  # boosts, holds, overrides
@@ -86,4 +90,6 @@ class StateStore:
         doc.update(logs_to_dict(stored.would_write, stored.writes, stored.requests))
         # the learning record: closed warm-ups and cool-downs per room (never what is open)
         doc["learning"] = stored.learning.to_dict()
+        # minutes each room spent calling for heat, and when counting began
+        doc["demand"] = stored.demand.to_dict()
         await self._store.async_save(doc)

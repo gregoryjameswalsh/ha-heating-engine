@@ -40,6 +40,8 @@ from .learning import SOURCE_DEVICE, SOURCE_SENSOR, Episode, Learning, Sample
 from .occupancy import person_here_tonight
 from .persist import logs_from_dict, logs_to_dict, state_from_dict, state_to_dict
 from .resolve import PLAN_GRACE, matches_plan, next_schedule_change, override_end, resolve_now, resolve_plan
+from .demand import DemandCounter, calls_for_heat
+from .summary import summary_line
 from .validate import ValidationError, validate_config
 
 API_VERSION = 1
@@ -48,9 +50,14 @@ API_VERSION = 1
 #   holds     the hold / cancel_hold services and views, `hold` in room state
 #   activity  `source` on requests, `requests` in the log, `cause` on writes
 #   learning  `learning` in room state, GET learning, `outside_sensor` in the config
-FEATURES = ("holds", "activity", "learning")
+#   summary   `sensor.heating_<room>_summary`, one widget line per room; `radiator_kw` in the config
+#   demand    `sensor.heating_<room>_demand_minutes`, minutes each room spent calling for heat
+FEATURES = ("holds", "activity", "learning", "summary", "demand")
 
 __all__ = [
+    "summary_line",
+    "DemandCounter",
+    "calls_for_heat",
     "API_VERSION",
     "SOURCE_DEVICE",
     "SOURCE_SENSOR",

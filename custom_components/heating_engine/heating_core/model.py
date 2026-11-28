@@ -109,6 +109,10 @@ class Room:
     temp_sensor: str | None = None
     presence_sensor: str | None = None
     control: bool = False  # False = observe only: log what would be written, write nothing
+    # Rough rated output of the room's radiator(s) in kW, entered by hand. The
+    # engine stores and returns it and reads it for nothing; a client may use it
+    # to weight one room's share of the heating against another's.
+    radiator_kw: float | None = None
 
     def blocks_for(self, day: str) -> list[Block]:
         return self.schedule.get(day, [])
@@ -125,6 +129,7 @@ class Room:
             "temps": self.temps.to_dict(),
             "schedule": {day: [b.to_dict() for b in self.schedule.get(day, [])] for day in DAYS},
             "control": self.control,
+            "radiator_kw": self.radiator_kw,
         }
 
     @classmethod
@@ -142,7 +147,18 @@ class Room:
             temp_sensor=d.get("temp_sensor"),
             presence_sensor=d.get("presence_sensor"),
             control=bool(d.get("control", False)),
+            radiator_kw=_optional_number(d.get("radiator_kw"), "radiator_kw"),
         )
+
+
+def _optional_number(value: Any, name: str) -> float | None:
+    """None stays None; a number becomes a float; anything else (text, a bool)
+    is a bad field, so the whole document is refused rather than guessed at."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number or null, not {value!r}")
+    return float(value)
 
 
 @dataclass(frozen=True)

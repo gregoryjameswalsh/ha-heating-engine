@@ -12,6 +12,8 @@ TEMP_MIN = 5.0
 TEMP_MAX = 30.0
 TEMP_STEP = 0.5
 TIME_STEP_MINUTES = 15
+RADIATOR_KW_MIN = 0.1  # a towel rail
+RADIATOR_KW_MAX = 10.0  # several large radiators in one room
 
 
 class ValidationError(ValueError):
@@ -118,6 +120,8 @@ def validate_config(config: Config) -> list[str]:
                 errors.append(f"{where}: occupant {pid!r} is not a known person")
         if len(set(r.occupants)) != len(r.occupants):
             errors.append(f"{where}: an occupant is listed twice")
+        if r.radiator_kw is not None and not (RADIATOR_KW_MIN <= r.radiator_kw <= RADIATOR_KW_MAX):
+            errors.append(f"{where}: radiator output {r.radiator_kw:g} kW is outside {RADIATOR_KW_MIN:g} to {RADIATOR_KW_MAX:g}")
         check_temp(errors, f"{where}: comfort", r.temps.comfort)
         check_temp(errors, f"{where}: eco", r.temps.eco)
         check_temp(errors, f"{where}: empty", r.temps.empty)
