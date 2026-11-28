@@ -9,6 +9,7 @@ STORAGE_KEY_CONFIG = f"{DOMAIN}.config"
 STORAGE_KEY_STATE = f"{DOMAIN}.state"
 
 EVALUATE_EVERY = timedelta(minutes=1)
+DEMAND_SAVE_EVERY = timedelta(minutes=10)  # how often the demand totals reach disk while counting
 CALENDAR_REFRESH = timedelta(minutes=5)
 CALENDAR_LOOKBACK = timedelta(days=2)
 CALENDAR_LOOKAHEAD = timedelta(days=20)

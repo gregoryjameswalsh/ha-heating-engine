@@ -159,12 +159,13 @@ bearer-token auth):
 | `POST /api/heating_engine/cancel-hold` `{room, source?}` | `{room: <that room's state entry>, hold: null}` |
 
 `features` in `state` is a list of what this engine can do beyond the first
-shape of `api_version` 1, currently `["holds", "activity", "learning"]`. A page
+shape of `api_version` 1, currently `["holds", "activity", "learning", "summary"]`. A page
 that must work against older engines keys off it: `holds` means the hold
 services and views exist, `activity` means the services take `source` and the
 log carries `requests`, `learning` means each room in `state` carries a
 `learning` block, the `learning` command and view exist, and the config takes
-`outside_sensor`. Everything listed is additive; `api_version` stays 1.
+`outside_sensor`, `summary` means each room has a summary sensor and the config
+takes `radiator_kw`. Everything listed is additive; `api_version` stays 1.
 
 Boosts and exceptions go through the ordinary service endpoints, for example
 `POST /api/services/heating_engine/boost`.
@@ -210,8 +211,40 @@ Entities:
 | Entity | State | Attributes |
 |---|---|---|
 | `sensor.heating_<room>_target` | target in degrees | `mode` (observe or control), `reason_code`, `reason_text`, `rule`, `next_change`, `confirmed`, `current_setpoint`, `current_mode`, `current_temperature`, `hvac_action`, `would_write`, `pending_write`, `problem`, `boost_until`, `hold_kind`, `hold_until` |
+| `sensor.heating_<room>_summary` | one line, e.g. `19° · Warm until 21:00` | none |
+| `sensor.heating_<room>_demand_minutes` | minutes the room spent calling for heat, a running total (`total_increasing`, unit `min`) | `basis` (`inferred`), `since` (when counting began), `calling` (true, false, or null when the valve cannot be read) |
 | `binary_sensor.heating_engine_healthy` | on / off | `last_evaluated`, `config_rev`, `api_version`, `unexpected_changes_24h`, `write_failures`, `calendar_ok`, `boosts_active`, `holds_active`, `problems` |
 | `binary_sensor.heating_<person>_here` | on / off | `source` (rota, exception, always, calendar), `until` |
+
+The summary sensor is text for a phone widget (the Home Assistant app's
+custom widgets can show a sensor's state). It reads like a room tile on a
+dashboard: the room's reading in whole degrees, halves rounded up, then the
+state and when it ends: `Warm until 21:00`, `Eco until 06:30 tomorrow`,
+`Empty until Thu 15:00`, `Boost 12 min left`, `Skipped back 19:00`,
+`Eco hold until you turn it on`, `Manual until 21:00`. With no reading there
+is no number. A controlled room whose radiator is not responding reads
+`19° · Not responding` rather than a state the radiator is not following.
+
+The demand sensor counts minutes a room spent **calling for heat**: its
+climate entity in `heat` mode with the setpoint at least 0.3° above the
+device's own reading. That is an inference (`basis: inferred`): Tado X over
+Matter reports neither its valve opening nor whether it is heating, so the
+engine reads what the valve decides from. It uses the device's own reading
+even when the room has a `temp_sensor`, because the valve never sees the room
+sensor. A proportional valve may be only partly open, so a minute counted is a
+minute of asking for heat, not of heat delivered.
+
+- Counting is by elapsed time between samples, credited to the state at the
+  start of each interval, so extra evaluations (a state change, a request) add
+  no extra minutes. An interval over 2 minutes counts nothing.
+- A valve that is unavailable, or reports no reading or setpoint, is never
+  counted. Rooms count in observe mode too.
+- The totals and `since` survive a restart (saved with the runtime state at
+  most every 10 minutes while counting, and on shutdown); a crash loses at most
+  that much counting, never adds any. Because the state class is
+  `total_increasing`, Home Assistant keeps long-term statistics, so a client can
+  ask for minutes per hour, day or month.
+- The same rule gives the learning record's `rooms_calling`.
 
 The health sensor cannot report its own death. See
 [docs/dashboard-notices.md](docs/dashboard-notices.md) for the watchdog that
@@ -313,8 +346,8 @@ Each room in `GET state` carries `learning`:
 and `GET /api/heating_engine/learning` return `{outside_sensor, outside, rooms}`
 with, per room, `name`, the same `summary` and every kept episode under
 `episodes.<source>`, oldest first: `kind`, `entity`, `started`, `ended`,
-`from`, `target`, `outside`, `rooms_calling` (how many rooms were asking for
-heat when it started), `samples`, `rate`, `end` (`reached`, `changed` or
+`from`, `target`, `outside`, `rooms_calling` (how many rooms were calling for
+heat when it started, by the same rule as the demand counter below), `samples`, `rate`, `end` (`reached`, `changed` or
 `timeout`), `lag_min`, `reach_min`, `k` and `usable`. Each closed episode is
 also logged at info level, `Learning: ...`.
 
@@ -369,6 +402,11 @@ household:
 - `outside_sensor` (optional) is a numeric `sensor` with the outside
   temperature, or a `weather` entity whose `temperature` attribute is read.
   Only the learning record uses it.
+- `radiator_kw` (optional, per room) is a rough rated output for the room's
+  radiator(s) in kW, 0.1 to 10, entered by hand. The engine checks it, stores
+  it and returns it, and reads it for nothing else. It is there for a client
+  that wants to weight one room's share of the heating against another's.
+  Missing or `null` means not given.
 - `rev` increments on every accepted write; a write must quote the `rev` it
   started from.
 

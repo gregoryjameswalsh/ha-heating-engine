@@ -34,6 +34,7 @@ from .const import (
     CALENDAR_LOOKBACK,
     CALENDAR_REFRESH,
     DEFAULT_BOOST_MINUTES,
+    DEMAND_SAVE_EVERY,
     EVALUATE_EVERY,
     HEARTBEAT_STALE_AFTER,
     LONG_BOOST_NOTICE_AFTER,
@@ -79,7 +80,9 @@ from .heating_core import (
     resolve_plan,
     write_cause,
 )
+from .heating_core.demand import DemandCounter, calls_for_heat
 from .heating_core.learning import Sample
+from .heating_core.summary import summary_line
 from .calendar_read import read_calendar
 from .heating_core.activity import (
     ACTION_BOOST,
@@ -219,6 +222,10 @@ class HeatingEngine:
         # warm-ups and cool-downs per room, measured from the readings; acts on nothing
         self.learning = Learning()
         self._learning_failed = False  # warned about once, until it works again
+        # minutes each room spent calling for heat, from the same samples; acts on nothing
+        self.demand = DemandCounter()
+        self._demand_failed = False
+        self._demand_saved_at: datetime | None = None
         self._last_would: dict[str, tuple[float, str | None]] = {}
         # room id -> (setpoint to put back once a boost or hold on an observing room
         # has ended, the source of that boost or hold)
@@ -242,6 +249,7 @@ class HeatingEngine:
         self.write_log = stored.writes
         self.requests = stored.requests
         self.learning = stored.learning
+        self.demand = stored.demand
         if self.calendar_events:
             self.calendar_ok = None  # last known, not yet confirmed this run
             _LOGGER.info("Using the last known calendar events (%s) until the first read succeeds", ", ".join(self.calendar_events))
@@ -277,6 +285,7 @@ class HeatingEngine:
                 writes=self.write_log,
                 requests=self.requests,
                 learning=self.learning,
+                demand=self.demand,
             )
         )
 
@@ -338,6 +347,8 @@ class HeatingEngine:
             self.rooms.pop(rid, None)
             self._last_would.pop(rid, None)
         if self.learning.prune({r.id for r in cfg.rooms}):
+            self._state_dirty = True
+        if self.demand.prune({r.id for r in cfg.rooms}):
             self._state_dirty = True
         self._subscribe_states()
         _LOGGER.info("Config accepted: rev %s, %d rooms (%d in control), %d people", cfg.rev, len(cfg.rooms), sum(1 for r in cfg.rooms if r.control), len(cfg.people))
@@ -696,8 +707,9 @@ class HeatingEngine:
                 available, setpoint, mode = _setpoint_and_mode(state)
                 device = _float_or_none(state.attributes.get("current_temperature")) if available and state is not None else None
                 readings[room.id] = (device, setpoint, mode)
-                if mode == HEAT and setpoint is not None and device is not None and setpoint > device:
+                if calls_for_heat(mode, setpoint, device):  # the one rule, shared with the demand counter
                     calling += 1
+            self._count_demand(now, readings)
             for room in self.config.rooms:
                 device, setpoint, mode = readings[room.id]
                 sources: dict[str, tuple[str, float | None]] = {SOURCE_DEVICE: (room.climate, device)}
@@ -718,6 +730,29 @@ class HeatingEngine:
             if self._learning_failed:
                 _LOGGER.info("The learning record is working again")
             self._learning_failed = False
+
+    def _count_demand(self, now: datetime, readings: dict[str, tuple[float | None, float | None, str | None]]) -> None:
+        """Add each room's minutes calling for heat since the last sample, from
+        the device's own reading, setpoint and mode (one sampler: the learning
+        loop's). Saved with the runtime state at most every DEMAND_SAVE_EVERY,
+        and on stop, so a crash loses at most that much counting, never invents it."""
+        try:
+            changed = False
+            for room in self.config.rooms:
+                device, setpoint, mode = readings[room.id]
+                if self.demand.feed(room.id, now, calls_for_heat(mode, setpoint, device)) > 0:
+                    changed = True
+            if changed and (self._demand_saved_at is None or now - self._demand_saved_at >= DEMAND_SAVE_EVERY):
+                self._state_dirty = True
+                self._demand_saved_at = now
+        except Exception:  # noqa: BLE001 - the counter must never stop the heating
+            if not self._demand_failed:
+                _LOGGER.exception("The demand counter failed; the heating carries on without it")
+            self._demand_failed = True
+        else:
+            if self._demand_failed:
+                _LOGGER.info("The demand counter is working again")
+            self._demand_failed = False
 
     def _numeric_state(self, entity_id: str) -> float | None:
         st = self.hass.states.get(entity_id)
@@ -748,6 +783,26 @@ class HeatingEngine:
     def learning_summary(self, room: Any) -> dict[str, Any]:
         """The `learning` block of a room in GET state."""
         return self.learning.room_summary(room.id, self.learning_entities(room), self._tz)
+
+    def room_summary(self, room_id: str) -> str | None:
+        """The one-line widget summary for a room, worked out now so a boost's
+        minutes left are current. None before the room's first evaluation."""
+        status = self.rooms.get(room_id)
+        if status is None:
+            return None
+        hold = status.hold
+        return summary_line(
+            dt_util.utcnow(),
+            self._tz,
+            reading=status.current_temperature,
+            reason_code=status.reason_code,
+            next_change=status.until,
+            boost_until=status.boost_until,
+            hold_kind=hold.kind if hold else None,
+            hold_until=hold.until if hold else None,
+            control=status.mode == MODE_CONTROL,
+            problem=status.problem,
+        )
 
     def learning_record(self) -> dict[str, Any]:
         """Everything the record holds, for GET learning: per room, the summary
